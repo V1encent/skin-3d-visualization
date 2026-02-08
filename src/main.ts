@@ -82,7 +82,7 @@ function injectShader(material: THREE.Material) {
 
 // --- 4. 遍历与层级逻辑 (重点修改材质参数) ---
 const loader = new GLTFLoader()
-loader.load('/20260202_skin_3D_2.glb', (gltf) => {
+loader.load('20260202_skin_3D_2.glb', (gltf) => {
   const model = gltf.scene
   const box = new THREE.Box3().setFromObject(model)
   const min = box.min, max = box.max
