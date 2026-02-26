@@ -11,11 +11,12 @@ camera.position.set(12, 12, 12)
 
 const renderer = new THREE.WebGLRenderer({ 
     antialias: true,
-    logarithmicDepthBuffer: true // 处理微小物理间隙的关键
+    logarithmicDepthBuffer: true,
+    preserveDrawingBuffer: true // 必须开启以支持高清截图和录制
 });
 renderer.setSize(window.innerWidth, window.innerHeight)
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
-renderer.toneMapping =THREE.ACESFilmicToneMapping
+renderer.toneMapping = THREE.ACESFilmicToneMapping
 renderer.toneMappingExposure = 2.2
 document.body.appendChild(renderer.domElement)
 
@@ -33,8 +34,125 @@ const clipParams = {
   edgeWidth: { value: 0.015 }
 }
 
-// --- 3. Shader 核心逻辑 ---
+// --- 3. 📸 导出与录制功能 ---
+function takeHighResScreenshot() {
+  const originalWidth = window.innerWidth;
+  const originalHeight = window.innerHeight;
+
+  // 临时提升分辨率到 4K (3840 x 2160)
+  const targetWidth = 3840;
+  const targetHeight = 2160;
+  renderer.setSize(targetWidth, targetHeight);
+  camera.aspect = targetWidth / targetHeight;
+  camera.updateProjectionMatrix();
+
+  renderer.render(scene, camera);
+  const dataURL = renderer.domElement.toDataURL('image/png');
+  
+  const a = document.createElement('a');
+  a.href = dataURL;
+  a.download = `Screen_Shot_4K_${Date.now()}.png`;
+  a.click();
+
+  renderer.setSize(originalWidth, originalHeight);
+  camera.aspect = originalWidth / originalHeight;
+  camera.updateProjectionMatrix();
+}
+
+function recordHDVideo(min: THREE.Vector3, max: THREE.Vector3, direction: string, durationMs: number = 6000) {
+  const originalWidth = window.innerWidth;
+  const originalHeight = window.innerHeight;
+  
+  // 设置为 1080P 标准视频尺寸
+  renderer.setSize(1920, 1080);
+  camera.aspect = 1920 / 1080;
+  camera.updateProjectionMatrix();
+
+  const stream = renderer.domElement.captureStream(60); 
+  const recorder = new MediaRecorder(stream, { mimeType: 'video/webm' });
+  const chunks: BlobPart[] = [];
+  
+  recorder.ondataavailable = (e) => chunks.push(e.data);
+  recorder.onstop = () => {
+      const blob = new Blob(chunks, { type: 'video/webm' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `Recording_Clipping_${direction}_${Date.now()}.webm`;
+      a.click();
+      
+      renderer.setSize(originalWidth, originalHeight);
+      camera.aspect = originalWidth / originalHeight;
+      camera.updateProjectionMatrix();
+      alert("✅ Recording complete and downloaded!");
+  };
+
+  recorder.start();
+  console.log(`🔴 Start recording (${direction})...`);
+
+  // 动画参数配置
+  let startValue = 0, endValue = 0;
+  let paramToAnimate: { value: number };
+  let uiElementId = '';
+
+  // 每次录制前，先将所有裁切面复位到最大值（完全显示）
+  clipParams.height.value = max.y + 0.1;
+  clipParams.width.value = max.x + 0.1;
+  clipParams.depth.value = max.z + 0.1;
+  if (document.getElementById('iH')) (document.getElementById('iH') as HTMLInputElement).value = (max.y + 0.1).toString();
+  if (document.getElementById('iW')) (document.getElementById('iW') as HTMLInputElement).value = (max.x + 0.1).toString();
+  if (document.getElementById('iD')) (document.getElementById('iD') as HTMLInputElement).value = (max.z + 0.1).toString();
+
+  switch (direction) {
+    case 'z-down': // 沿着z轴从上到下 (Y轴从大到小)
+      startValue = max.y + 0.1; endValue = min.y - 0.1;
+      paramToAnimate = clipParams.height; uiElementId = 'iH';
+      break;
+    case 'z-up': // 沿着z轴从下到上 (Y轴从小到大，表现为慢慢浮现)
+      startValue = min.y - 0.1; endValue = max.y + 0.1;
+      paramToAnimate = clipParams.height; uiElementId = 'iH';
+      break;
+    case 'x-axis': // 沿着x轴
+      startValue = max.x + 0.1; endValue = min.x - 0.1;
+      paramToAnimate = clipParams.width; uiElementId = 'iW';
+      break;
+    case 'y-axis': // 沿着y轴 (Three.js 的 Z 轴)
+      startValue = max.z + 0.1; endValue = min.z - 0.1;
+      paramToAnimate = clipParams.depth; uiElementId = 'iD';
+      break;
+  }
+
+  // 初始化起始位置
+  paramToAnimate!.value = startValue;
+  if (document.getElementById(uiElementId)) (document.getElementById(uiElementId) as HTMLInputElement).value = startValue.toString();
+
+  const startTime = Date.now();
+  const autoAnimateClip = () => {
+      const elapsed = Date.now() - startTime;
+      let progress = elapsed / durationMs;
+
+      if (progress <= 1) {
+          const smoothProgress = progress < 0.5 ? 2 * progress * progress : 1 - Math.pow(-2 * progress + 2, 2) / 2;
+          paramToAnimate.value = startValue - (startValue - endValue) * smoothProgress;
+          
+          const uiSlider = document.getElementById(uiElementId) as HTMLInputElement;
+          if (uiSlider) uiSlider.value = paramToAnimate.value.toString();
+
+          requestAnimationFrame(autoAnimateClip);
+      } else {
+          recorder.stop();
+          paramToAnimate.value = startValue; // 恢复原状
+          if (document.getElementById(uiElementId)) (document.getElementById(uiElementId) as HTMLInputElement).value = startValue.toString();
+      }
+  };
+
+  autoAnimateClip();
+}
+
+// --- 4. Shader 核心逻辑 ---
 function injectShader(material: THREE.Material) {
+  material.customProgramCacheKey = () => 'custom_clip_shader_v1';
+
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uClipHeight = clipParams.height
     shader.uniforms.uClipWidth = clipParams.width
@@ -80,9 +198,9 @@ function injectShader(material: THREE.Material) {
   };
 }
 
-// --- 4. 遍历与层级逻辑 (重点修改材质参数) ---
+// --- 5. 遍历与层级逻辑 ---
 const loader = new GLTFLoader()
-loader.load('20260202_skin_3D_2.glb', (gltf) => {
+loader.load('20260225_skin_3D.glb', (gltf) => {
   const model = gltf.scene
   const box = new THREE.Box3().setFromObject(model)
   const min = box.min, max = box.max
@@ -93,46 +211,24 @@ loader.load('20260202_skin_3D_2.glb', (gltf) => {
       mesh.material = (mesh.material as THREE.Material).clone()
       const mat = mesh.material as THREE.MeshStandardMaterial
       
-      // 启用双面渲染：这是实现裁切后“实心感”的关键，让你可以看到物体的背面（内壁）
       mat.side = THREE.DoubleSide 
-      
       injectShader(mat)
       
       const name = mesh.name 
       
-      // 1. 真皮层 (Dermis)：浅肉色，实心感
       if (name.includes("Dermis")) {
-        mat.color.setHex(0xe06666) // 浅肉色 (Light Flesh)
-        mat.roughness = 0.7        // 较低的粗糙度，保持一定的生物组织水润感
+        mat.color.setHex(0xe06666) 
+        mat.roughness = 0.7        
         mesh.renderOrder = 1
       }
-      // 2. 表皮层 (Epidermis)：保持现状
       else if (name.includes("Epidermis")) {
-        mat.color.setHex(0xdc7979) // 略深于真皮的肤色
+        mat.color.setHex(0xdc7979) 
         mesh.renderOrder = 2
       }
-      // 3. 细胞层 (Cellular)：粗糙的粉色
-      else if (name.includes("Cellular")) {
-  	mat.color.setHex(0xecced4);
-  	mat.transparent = true;
-  	mat.opacity = 0.7;
-  
-  	// 核心增强点
-  	mat.roughness = 1.0;
-  	mat.flatShading = true;      // 方案1：开启面片感
-	mat.wireframeLinewidth = 5; // 注意：在 WebGL2 环境下，线宽通常固定为 1
-  
-  	// 如果想在不反光的情况下增加线条感
-  	// 可以考虑稍微加一点金属感来捕捉侧光
-  	mat.metalness = 0.1;         
-  
-  	mat.depthWrite = false;
-  	mesh.renderOrder = 20;
-}
-      // 4. 克隆系统 (保持原有逻辑)
       else if (name.includes("_Solo") || name.includes("_P_") || name.includes("_S_")) {
         mat.polygonOffset = true
-        // ... (保持你提供的多边形偏移逻辑)
+        mat.polygonOffsetFactor = 1;
+        mat.polygonOffsetUnits = 1;
       }
     }
   })
@@ -144,7 +240,7 @@ loader.load('20260202_skin_3D_2.glb', (gltf) => {
   initUI(min, max)
 })
 
-// --- 5. UI 控制器 (Only swapped Z and Y labels) ---
+// --- 6. UI 控制器 ---
 function initUI(min: THREE.Vector3, max: THREE.Vector3) {
   const ui = document.createElement('div')
   ui.style.cssText = `
@@ -162,30 +258,52 @@ function initUI(min: THREE.Vector3, max: THREE.Vector3) {
         <label style="font-size:12px; color:#666;">Z-Height (Cuts Skin)</label>
         <input id="iH" type="range" min="${min.y}" max="${max.y + 0.1}" step="0.01" value="${max.y + 0.1}" style="width:100%;">
     </div>
-    
     <div style="margin-bottom:10px;">
         <label style="font-size:12px; color:#666;">X-Width</label>
         <input id="iW" type="range" min="${min.x}" max="${max.x + 0.1}" step="0.01" value="${max.x + 0.1}" style="width:100%;">
     </div>
-    
     <div style="margin-bottom:10px;">
         <label style="font-size:12px; color:#666;">Y-Depth</label>
         <input id="iD" type="range" min="${min.z}" max="${max.z + 0.1}" step="0.01" value="${max.z + 0.1}" style="width:100%;">
     </div>
+    
+    <hr style="border:0; border-top:1px solid #ddd; margin: 15px 0;">
+    
+    <button id="btn-photo" style="width:100%; padding:8px; margin-bottom:12px; background:#4CAF50; color:white; border:none; border-radius:6px; cursor:pointer; font-weight:bold;">📸 Screen Shot</button>
+    
+    <button id="btn-video" style="width:100%; padding:8px; margin-bottom:5px; background:#2196F3; color:white; border:none; border-radius:6px; cursor:pointer; font-weight:bold;">🎥 Recording Clipping</button>
+    
+    <select id="record-dir" style="width:100%; padding:6px; border-radius:4px; border:1px solid #ccc; font-size:12px; background:white; color:#333; outline:none;">
+        <option value="z-down">Z-Axis: Top to Bottom (从上到下)</option>
+        <option value="z-up">Z-Axis: Bottom to Top (从下到上)</option>
+        <option value="x-axis">X-Axis: Right to Left (沿 X 轴)</option>
+        <option value="y-axis">Y-Axis: Front to Back (沿 Y 轴)</option>
+    </select>
   `
   document.body.appendChild(ui)
 
-  // Mapping remains connected to the original variable logic
   clipParams.height.value = max.y + 0.1
   clipParams.width.value = max.x + 0.1
   clipParams.depth.value = max.z + 0.1
 
-  document.getElementById('iH')!.oninput = (e: any) => clipParams.height.value = parseFloat(e.target.value)
-  document.getElementById('iW')!.oninput = (e: any) => clipParams.width.value = parseFloat(e.target.value)
-  document.getElementById('iD')!.oninput = (e: any) => clipParams.depth.value = parseFloat(e.target.value)
+  const handleInput = (targetParam: { value: number }) => (e: Event) => {
+    const input = e.target as HTMLInputElement;
+    targetParam.value = parseFloat(input.value);
+  };
+
+  document.getElementById('iH')!.addEventListener('input', handleInput(clipParams.height));
+  document.getElementById('iW')!.addEventListener('input', handleInput(clipParams.width));
+  document.getElementById('iD')!.addEventListener('input', handleInput(clipParams.depth));
+
+  document.getElementById('btn-photo')!.onclick = takeHighResScreenshot;
+  document.getElementById('btn-video')!.onclick = () => {
+    // 获取当前下拉菜单选中的方向
+    const selectedDirection = (document.getElementById('record-dir') as HTMLSelectElement).value;
+    recordHDVideo(min, max, selectedDirection, 6000); 
+  };
 }
 
-// --- 6. 循环渲染 ---
+// --- 7. 循环渲染 ---
 const controls = new OrbitControls(camera, renderer.domElement)
 controls.enableDamping = true
 
